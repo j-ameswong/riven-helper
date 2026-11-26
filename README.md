@@ -37,14 +37,7 @@ There will be 2 parts to this,
 
 > The data is not an exact snapshot of the market, as listings deleted or edited mid-crawl can be missed, or kept around until the next crawl. That's fine, because the app only needs a rough picture of price trends per weapon and time bucket, not an exact order book.
 
-Nothing is hard-deleted, and each price a seller sets is kept as its own row, because it represents a pricing decision made based on the market at that time:
-
-- `riven_auctions` holds identity, lifecycle and the riven, one row per auction `id`: `weapon_id` (an auction for a weapon the manifest sync hasn't picked up yet is skipped), `owner_id` (to spot relists), `created_at`, `last_updated_at` and a nullable `removed_at` as the soft delete. Set `removed_at` when a complete crawl of the weapon no longer returns the auction. A listed riven can't be edited, so `re_rolls`, `mod_rank`, `mastery_level` and `polarity` are stored here once.
-  > Note: there's no way to tell between auction cancellations and sales
-- `riven_attributes` holds the riven's stats, one row per auction and stat: `attribute_id`, `value` as listed and `positive`. An auction with a stat the manifest sync hasn't picked up yet is skipped.
-- `riven_snapshots` holds one row per observed price of an auction, keyed `(auction_id, updated_at)` on a snapshot of `riven_auctions.updated_at`: `buyout_price`, `starting_price` and `is_direct_sell`, plus the auction JSON as sent in `raw`, since history can't be refetched. When a crawl returns a new `last_updated_at`, a new row snapshot is inserted. The latest price is the snapshot with the newest `updated_at`.
-
-The last version before removal is the closest proxy for a sale price. Updates between snapshots can be missed, so a pass over every weapon should be as short as possible. Measured after the first full crawl, prioritising weapons by listing volume wouldn't help, so the crawl stays round robin and plans each weapon's buckets from its archived listings instead (see [the crawl plan](docs/riven-crawl.md)).
+Only soft-delete listings, and save each new discovered price set by a seller for a given riven in a new row to represent a pricing decision made based on the market at that time. Use the last version before removal as the closest proxy for a sale price. Updates between snapshots can be missed, so a pass over every weapon should be as short as possible. (see [the crawl plan](docs/riven-crawl.md)).
 
 5. The most complex part, a `RivenStatisticsService` that calculates riven price stats by weapon including time buckets, trends etc. It should have an interface flexible enough to handle a variety of search criteria across different entities.
 
