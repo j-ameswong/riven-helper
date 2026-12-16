@@ -28,6 +28,14 @@ management:
     health:
       show-details: always
 
+# Relative to apps/backend. Rolls over daily and at 10 MB.
+logging:
+  file:
+    name: logs/backend.log
+  logback:
+    rollingpolicy:
+      max-history: 30
+
 riven-helper:
   rate-limits:
     # 3 requests/s is the documented limit; 350ms leaves some headroom.
