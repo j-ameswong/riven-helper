@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 
 import com.riven.helper.backend.auction.RivenAuctionService;
 import com.riven.helper.backend.ingest.RivenAuctionReader.Manifest;
@@ -45,6 +46,9 @@ public class WarframeMarketAuctionPollService {
 
 	private final RivenAuctionReader reader;
 
+	// Only the scheduler thread touches this, one poll at a time
+	private int consecutiveFailures;
+
 	WarframeMarketAuctionPollService(WarframeMarketRestClient client, WarframeMarketRivenSyncService syncService,
 			WeaponService weaponService, AttributeService attributeService, RivenAuctionService auctionService,
 			RivenAuctionReader reader) {
@@ -66,7 +70,20 @@ public class WarframeMarketAuctionPollService {
 
 	@Scheduled(fixedDelay = 1, timeUnit = TimeUnit.MINUTES)
 	void scheduledPoll() {
-		poll();
+		try {
+			poll();
+		}
+		// Timeouts and connection errors; the next poll's gap check reports anything they missed
+		catch (ResourceAccessException ex) {
+			consecutiveFailures++;
+			log.warn("/v1/auctions poll failed ({} in a row): {}", consecutiveFailures,
+					ex.getMostSpecificCause().toString());
+			return;
+		}
+		if (consecutiveFailures > 0) {
+			log.info("/v1/auctions poll recovered after {} failed polls", consecutiveFailures);
+			consecutiveFailures = 0;
+		}
 	}
 
 	public synchronized PollResult poll() {
@@ -93,7 +110,15 @@ public class WarframeMarketAuctionPollService {
 					newestKnown.get(), oldest);
 		}
 
-		rivens.forEach(riven -> auctionService.archive(riven.auction(), riven.attributes(), riven.snapshot()));
+		// One failing riven must not drop the rest, as they only stay in the feed for ~10 minutes
+		for (Riven riven : rivens) {
+			try {
+				auctionService.archive(riven.auction(), riven.attributes(), riven.snapshot());
+			}
+			catch (RuntimeException ex) {
+				log.error("Failed to archive riven auction {}", riven.auction().getAuctionId(), ex);
+			}
+		}
 		log.debug("Polled {} riven auctions", rivens.size());
 		return new PollResult(rivens.size(), gap);
 	}
