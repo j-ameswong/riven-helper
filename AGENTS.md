@@ -12,6 +12,10 @@ This project makes use of the warframe.market API, documented at `docs/warframe-
 
 Backend main code is checked by NullAway at compile time: everything is non-null unless annotated JSpecify `@Nullable`. Only packages with a `@NullMarked` `package-info.java` are checked, so give every new package one. Jackson ignores these annotations, so a non-null field on an API DTO needs `@JsonSetter(nulls = Nulls.FAIL)` to reject a missing or `null` value at runtime.
 
+## Module boundaries
+
+Each package directly under `backend` is a Spring Modulith module, split into layer packages (`service`, `domain`, `repository`, ...). Other modules can only use a layer package whose `package-info.java` has `@NamedInterface`; the rest are internal even when their classes are `public`. A module without layer packages, like `ratelimit`, exposes its public types. `ModularityTests` enforces this for main code, as part of `./mvnw test`.
+
 ## Choosing approaches
 
 Prefer current, actively developed approaches over older conventions, even when they're less widely known (e.g. `@HttpExchange` over `RestTemplate`). Say so when a choice is new or uncommon, so it's a deliberate one.
