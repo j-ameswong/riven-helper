@@ -1,7 +1,12 @@
 package com.riven.helper.backend.ingest.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -12,11 +17,16 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.web.client.ResourceAccessException;
 
 import com.riven.helper.backend.TestcontainersConfiguration;
 import com.riven.helper.backend.auction.domain.RivenAttribute;
@@ -24,6 +34,7 @@ import com.riven.helper.backend.auction.domain.RivenSnapshot;
 import com.riven.helper.backend.auction.repository.RivenAttributeRepository;
 import com.riven.helper.backend.auction.repository.RivenAuctionRepository;
 import com.riven.helper.backend.auction.repository.RivenSnapshotRepository;
+import com.riven.helper.backend.auction.service.RivenAuctionService;
 import com.riven.helper.backend.manifest.service.WarframeMarketRivenSyncService;
 import com.riven.helper.backend.warframemarket.client.WarframeMarketRestClient;
 import com.riven.helper.backend.warframemarket.dto.V1AuctionsDTO;
@@ -36,6 +47,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(properties = "riven-helper.scheduling.enabled=false")
 @Import(TestcontainersConfiguration.class)
+@ExtendWith(OutputCaptureExtension.class)
 class WarframeMarketAuctionPollServiceTest {
 
 	@MockitoBean
@@ -43,6 +55,9 @@ class WarframeMarketAuctionPollServiceTest {
 
 	@MockitoBean
 	WarframeMarketRivenSyncService syncService;
+
+	@MockitoSpyBean
+	RivenAuctionService auctionService;
 
 	@Autowired
 	WarframeMarketAuctionPollService pollService;
@@ -225,6 +240,39 @@ class WarframeMarketAuctionPollServiceTest {
 	}
 
 	@Test
+	void archivesTheRestWhenOneRivenFailsToArchive() {
+		givenFeed(riven("a1", "10:00", "10:00", "200"), riven("a2", "10:00", "10:00", "200"));
+		doThrow(new IllegalStateException("constraint")).when(auctionService)
+				.archive(argThat(auction -> auction.getAuctionId().equals("a1")), any(), any());
+
+		assertThat(pollService.poll().rivens()).isEqualTo(2);
+		assertThat(jdbc.sql("SELECT auction_id FROM riven_auctions").query(String.class).list())
+				.containsExactly("a2");
+	}
+
+	@Test
+	void scheduledPollLogsTimeoutsAndTheRecoveryInsteadOfThrowing(CapturedOutput output) {
+		when(client.getAuctions()).thenThrow(new ResourceAccessException("I/O error",
+				new java.net.http.HttpTimeoutException("Request cancelled")));
+		pollService.scheduledPoll();
+		pollService.scheduledPoll();
+		assertThat(output).contains("/v1/auctions poll failed (2 in a row): "
+				+ "java.net.http.HttpTimeoutException: Request cancelled");
+
+		givenFeed(riven("a1", "10:00", "10:00", "200"));
+		pollService.scheduledPoll();
+		assertThat(output).contains("/v1/auctions poll recovered after 2 failed polls");
+		assertThat(count("riven_auctions")).isOne();
+	}
+
+	@Test
+	void scheduledPollStillThrowsUnexpectedErrors() {
+		when(client.getAuctions()).thenThrow(new IllegalStateException("bug"));
+
+		assertThatIllegalStateException().isThrownBy(pollService::scheduledPoll);
+	}
+
+	@Test
 	void flagsAGapOnlyWhenTheFeedNoLongerOverlapsTheArchive() {
 		givenFeed(riven("a1", "10:00", "10:00", "200"));
 		assertThat(pollService.poll().gap()).isFalse();
@@ -237,9 +285,10 @@ class WarframeMarketAuctionPollServiceTest {
 	}
 
 	private void givenFeed(String... auctions) {
-		when(client.getAuctions()).thenReturn(mapper.readValue("""
+		// doReturn, as when() would call a mock that a test stubbed to throw
+		doReturn(mapper.readValue("""
 				{ "payload": { "auctions": [ %s ] } }
-				""".formatted(String.join(",", auctions)), V1AuctionsDTO.class));
+				""".formatted(String.join(",", auctions)), V1AuctionsDTO.class)).when(client).getAuctions();
 	}
 
 	private void insertWeapon(String slug) {
